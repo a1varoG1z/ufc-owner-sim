@@ -1797,7 +1797,23 @@ function checkDivisionChangeSuggestions(eventDate){
     const divs = DIVISIONS.filter(d=>d.gender===f.gender);
     const idx = divs.findIndex(d=>d.id===f.division);
     if(idx<0) return;
-    const isChamp = isChampion(f.id)||isInterimChampion(f.id);
+    const realChamp = isChampion(f.id);
+    const isChamp = realChamp||isInterimChampion(f.id);
+
+    // ¿Un campeón pide subir? — lleva varias defensas y quiere un reto mayor: abandona su título
+    // y sube a por el de la categoría de arriba (ofreciendo retar a quien lo tenga).
+    if(realChamp && idx<divs.length-1){
+      const titleEntry = STATE.titles.find(t=>t.divisionId===f.division && t.holderId===f.id && !t.isInterim);
+      const reign = titleEntry && (f.titleReigns||[]).find(r=>r.titleId===titleEntry.id && !r.lostDate);
+      const defenses = reign?.defenses||0;
+      if(defenses>=2){
+        const target = divs[idx+1];
+        STATE.divisionSuggestions.push({id:uid('DS'), fighterId:f.id, dir:'up_champion', targetDiv:target.id, eventSeqIssued:STATE.meta.eventSeq,
+          reason:`Ha defendido el título de ${divName(f.division)} ${defenses} veces y quiere un nuevo reto: abandonar el cinturón y subir a ${divName(target.id)} a pelear por el título de esa categoría.`});
+        logEvent(`👑📈 ${fName(f)} quiere abandonar el título de ${divName(f.division)} para subir a ${divName(target.id)} a por otro campeonato.`);
+        return;
+      }
+    }
 
     // ¿Pide subir? — ha vencido a buena parte del top-15 de su división actual y está en racha.
     if(!isChamp && idx<divs.length-1){
@@ -2917,11 +2933,15 @@ function tplDashboard(){
     ${STATE.divisionSuggestions.map(s=>{
       const f=STATE.fighters.find(x=>x.id===s.fighterId); if(!f) return '';
       const target=divName(s.targetDiv);
+      const label = s.dir==='up_champion' ? `quiere <span style="color:#d4af37">abandonar su título</span> y subir a ${target} a por otro campeonato`
+        : s.dir==='up' ? `quiere <span style="color:#69f0ae">subir</span> a ${target}`
+        : `quiere <span style="color:#ff8a65">bajar</span> a ${target}`;
+      const btnLabel = s.dir==='up_champion' ? `✅ Abandonar título y subir` : `✅ Cambiar a ${target}`;
       return `<div style="padding:5px 0;border-bottom:1px solid #1a1a1a">
-        <div style="font-size:.78rem"><b>${fName(f)}</b> ${s.dir==='up'?`quiere <span style="color:#69f0ae">subir</span> a ${target}`:`quiere <span style="color:#ff8a65">bajar</span> a ${target}`}</div>
+        <div style="font-size:.78rem"><b>${fName(f)}</b> ${label}</div>
         <div class="muted" style="font-size:.66rem;margin:2px 0 5px">${s.reason}</div>
         <div style="display:flex;gap:6px">
-          <button class="btn small primary acceptDivSuggestBtn" data-id="${s.id}" style="font-size:.68rem">✅ Cambiar a ${target}</button>
+          <button class="btn small primary acceptDivSuggestBtn" data-id="${s.id}" style="font-size:.68rem">${btnLabel}</button>
           <button class="btn small dismissDivSuggestBtn" data-id="${s.id}" style="font-size:.68rem">❌ Ahora no</button>
         </div>
       </div>`;
@@ -3059,9 +3079,26 @@ function bindDashboard(){
       e.stopPropagation();
       const s=(STATE.divisionSuggestions||[]).find(x=>x.id===btn.dataset.id); if(!s) return;
       const f=STATE.fighters.find(x=>x.id===s.fighterId); if(!f) return;
-      changeFighterDivision(f.id, s.targetDiv); // ya limpia la sugerencia al cambiar de categoría
-      saveLocal(); render();
-      toast(`⚖️ ${fName(f)} pasa a ${divName(s.targetDiv)}`);
+      const targetDivId = s.targetDiv;
+      changeFighterDivision(f.id, targetDivId); // ya limpia la sugerencia al cambiar de categoría (y vacía su título anterior)
+      if(s.dir==='up_champion'){
+        // Ofrece el combate por el título de la nueva división: reta directamente a quien lo tenga
+        const newTitle = STATE.titles.find(t=>t.divisionId===targetDivId && !t.isInterim);
+        const newChamp = newTitle?.holderId ? STATE.fighters.find(x=>x.id===newTitle.holderId) : null;
+        if(newChamp && newChamp.id!==f.id){
+          if(!STATE.callouts) STATE.callouts=[];
+          const already = STATE.callouts.some(c=>(c.callerId===f.id&&c.targetId===newChamp.id)||(c.callerId===newChamp.id&&c.targetId===f.id));
+          if(!already){
+            STATE.callouts.push({id:uid('CO'), callerId:f.id, targetId:newChamp.id, divisionId:targetDivId, eventSeqIssued:STATE.meta.eventSeq});
+            logEvent(`📣 ${fName(f)} reta a ${fName(newChamp)} por el título de ${divName(targetDivId)}.`);
+          }
+        }
+        saveLocal(); render();
+        toast(`👑 ${fName(f)} abandona el título y sube a ${divName(targetDivId)}${newChamp?` retando a ${fName(newChamp)} por el cinturón`:''}`);
+      } else {
+        saveLocal(); render();
+        toast(`⚖️ ${fName(f)} pasa a ${divName(targetDivId)}`);
+      }
     };
   });
   document.querySelectorAll('.dismissDivSuggestBtn').forEach(btn=>{
